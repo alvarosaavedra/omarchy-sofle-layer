@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "alvarosaavedra.sofle-layer",
+  "name": "Sofle Layer",
+  "version": "1.0.0",
+  "author": "radbug",
+  "license": "MIT",
+  "description": "Live keyboard layer indicator: icon changes to the active QMK layer as you hold layer keys; click for a diagram of every layer. Bundled daemon reads the keyboard's QMK debug console; paths and icon are configurable per bar placement.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Sofle Layer",
+    "description": "Active keyboard layer, live from the QMK debug console",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "center",
+    "defaults": {
+      "stateFile": "",
+      "layersFile": "",
+      "icon": ""
+    }
+  }
+}

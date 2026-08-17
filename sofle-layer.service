@@ -1,0 +1,12 @@
+[Unit]
+Description=Sofle keyboard layer watcher for the Omarchy bar widget
+Documentation=https://github.com/alvarosaavedra/omarchy-sofle-layer
+
+[Service]
+# Installed via `omarchy plugin add`; the daemon ships inside the plugin.
+ExecStart=%h/.config/omarchy/plugins/alvarosaavedra.sofle-layer/sofle-layerd
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
