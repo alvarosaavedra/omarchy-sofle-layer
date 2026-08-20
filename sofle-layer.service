@@ -1,12 +1,14 @@
 [Unit]
-Description=Sofle keyboard layer watcher for the Omarchy bar widget
-Documentation=https://github.com/alvarosaavedra/omarchy-sofle-layer
+Description=Sofle layer daemon (Raspberry Pi)
+After=network.target
 
 [Service]
-# Installed via `omarchy plugin add`; the daemon ships inside the plugin.
-ExecStart=%h/.config/omarchy/plugins/alvarosaavedra.sofle-layer/sofle-layerd
-Restart=always
-RestartSec=2
+Type=simple
+# Run as the user; copy this unit to ~/.config/systemd/user/sofle-layer.service
+# and edit ExecStart below to set --device or --usb and --state-file as needed.
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=%h/.config/Raspberry-pi-500-layer-/sofle-layerd --state-file %t/sofle-layer
+Restart=on-failure
 
 [Install]
 WantedBy=default.target

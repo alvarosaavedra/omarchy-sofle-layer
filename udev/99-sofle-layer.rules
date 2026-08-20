@@ -1,0 +1,5 @@
+# udev rule template for the Sofle layer daemon
+# Replace XXXX YYYY with your keyboard's idVendor and idProduct hex values
+# Example: ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003"
+
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="XXXX", ATTRS{idProduct}=="YYYY", MODE="0660", GROUP="input", TAG+="systemd"

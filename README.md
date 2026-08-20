@@ -1,104 +1,72 @@
-# Sofle Layer — Omarchy bar widget
+# Sofle Layer — Raspberry Pi 500
 
-Live **keyboard layer indicator** for the Omarchy (Quattro) bar. Shows a
-keyboard icon on the base layer, icon + layer name when a layer is active,
-and opens a per-layer keymap diagram on click.
+Live keyboard layer indicator for Raspberry Pi keyboards running QMK/VIA (RP2040).
+This repository provides a small daemon (sofle-layerd) that reads the keyboard's
+QMK debug console exposed via hidraw and publishes the active layer number to a
+state file (default: $XDG_RUNTIME_DIR/sofle-layer). A UI can read that file to
+show the current layer.
 
-Works with any QMK keyboard that prints its active layer on the debug
-console (ships tuned for a Sofle v2 split board).
+This fork has removed references to Omarchy and the plugin packaging and is
+focused on running on a Raspberry Pi with an integrated QMK keyboard.
 
-## Requirements
+Requirements
+- Raspberry Pi (any modern model) with a keyboard controller that runs QMK/VIA (RP2040 is common).
+- Python 3
+- systemd (for running as a user or system service)
+- A Nerd Font if you plan to use the example QML UI
 
-- Omarchy Quattro (Quickshell bar) with a Nerd Font as `monospace` (the
-  default JetBrainsMono Nerd Font is what the label/icon are designed for)
-- A flashing-capable QMK keyboard whose firmware reports layer changes:
-  ```c
-  #include "print.h"
-  layer_state_t layer_state_set_user(layer_state_t state) {
-      uprintf("sofle layer=%u\n", (unsigned int)get_highest_layer(state));
-      return state;
-  }
-  ```
-  with `CONSOLE_ENABLE = yes` in rules.mk. Console output only flows on the
-  USB-connected half of a split board; the other half's layer state arrives
-  over TRRS via split sync.
+Quick manual test
+1) Find your keyboard's VID:PID:
+   lsusb
+   Look for the line that mentions your keyboard or RP2040; the ID is in the form xxxx:yyyy
 
-## Install
+2) See the hidraw devices:
+   ls -l /dev/hidraw*
 
-```sh
-omarchy plugin add https://github.com/alvarosaavedra/omarchy-sofle-layer.git --enable
-```
+3) Map hidraw device to the USB device:
+   for d in /sys/class/hidraw/hidraw*; do echo "=== $d ==="; cat $d/device/uevent; done
 
-Then install and start the watcher daemon:
+4) Run the daemon directly (replace /dev/hidrawN or the VID:PID):
+   ./sofle-layerd --device /dev/hidrawN --state-file /run/user/1000/sofle-layer --debug
+   or:
+   ./sofle-layerd --usb 2f:abcd --state-file /run/user/1000/sofle-layer --debug
 
-```sh
-PLUGIN="$HOME/.config/omarchy/plugins/alvarosaavedra.sofle-layer"
-cp "$PLUGIN/sofle-layer.service" ~/.config/systemd/user/
-# If your daemon flags differ, edit ExecStart there, e.g.
-#   ExecStart=%h/.config/omarchy/plugins/alvarosaavedra.sofle-layer/sofle-layerd --usb fc32:0287 --state-file /run/user/1000/sofle-layer
-systemctl --user daemon-reload
-systemctl --user enable --now sofle-layer.service
-```
+5) While the daemon is running, press your keyboard's layer keys and check the state file:
+   cat /run/user/1000/sofle-layer
 
-Generate the layer diagram data the popup shows. For a Sofle-style keymap
-(one visual row per source line inside each `LAYOUT(...)` block):
+Installing as a user service (systemd)
+1) Copy the unit file to your user units directory:
+   mkdir -p ~/.config/systemd/user
+   cp sofle-layer.service ~/.config/systemd/user/sofle-layer.service
 
-```sh
-python3 "$PLUGIN/tools/gen-layout-json.py" /path/to/keymap.c \
-    -o ~/.local/share/sofle/layers.json
-```
+2) Edit the ExecStart in ~/.config/systemd/user/sofle-layer.service to add --device or --usb and a --state-file path if you want a custom location. Example:
+   ExecStart=%h/.config/Raspberry-pi-500-layer-/sofle-layerd --device /dev/hidraw0 --state-file %t/sofle-layer
 
-Re-run that command whenever your keymap changes; the popup hot-reloads.
-For other keyboards, adapt `ROW_SHAPES` in the script to your LAYOUT macro.
+3) Reload and enable:
+   systemctl --user daemon-reload
+   systemctl --user enable --now sofle-layer.service
 
-Optional: bind the popup to a key:
+udev rule (optional but recommended)
+1) Create /etc/udev/rules.d/99-sofle-layer.rules and fill in your keyboard's idVendor/idProduct (hex):
+   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="XXXX", ATTRS{idProduct}=="YYYY", MODE="0660", GROUP="input"
 
-```lua
--- ~/.config/hypr/bindings.lua
-o.bind("SUPER + SHIFT + K", "Keyboard layout map",
-       "omarchy-shell shell toggle alvarosaavedra.sofle-layer")
-```
+2) Reload rules and trigger:
+   sudo udevadm control --reload-rules && sudo udevadm trigger
+   sudo usermod -aG input $USER
 
-## Configure
+Generating layer diagrams (optional)
+The tools/gen-layout-json.py script in this repo can parse a QMK keymap.c and produce
+~/.local/share/sofle/layers.json which some UIs can use to draw a visual representation
+of each layer. Update ROW_SHAPES in the script if your LAYOUT macro differs from the
+Sofle layout.
 
-Settings live on the widget's entry in `~/.config/omarchy/shell.json`
-(puted there by the plugin's `barWidget.defaults`; edit as needed):
+Example UI
+This repository includes example QML UI files in the ui/ directory. They are
+intended as examples only; if you are not running the original shell (Quickshell),
+you may need to adapt these QML files or build your own UI that watches the
+state file.
 
-```json
-{
-  "id": "alvarosaavedra.sofle-layer",
-  "stateFile": "/run/user/1000/sofle-layer",
-  "layersFile": "~/.local/share/sofle/layers.json",
-  "icon": "󰌑"
-}
-```
-
-| Setting      | Default                                | Meaning                                  |
-|--------------|----------------------------------------|------------------------------------------|
-| `stateFile`  | `$XDG_RUNTIME_DIR/sofle-layer`         | File the daemon publishes the layer to. Keep it in sync with the daemon's `--state-file`. |
-| `layersFile` | `~/.local/share/sofle/layers.json`     | Diagram data produced by the generator.  |
-| `icon`       | Keyboard glyph (U+F11C)                | Any Nerd Font glyph for the bar label.   |
-
-`stateFile` and `layersFile` default to the standard locations when left
-empty; a per-OS or per-daemon path just goes here.
-
-## Remove
-
-```sh
-systemctl --user disable --now sofle-layer.service
-rm ~/.config/systemd/user/sofle-layer.service
-systemctl --user daemon-reload
-omarchy plugin remove alvarosaavedra.sofle-layer
-```
-
-## Troubleshooting
-
-- **Widget never leaves the base layer**: the keyboard's debug console
-  isn't found. With the keyboard connected, check
-  `journalctl --user -u sofle-layerd` for "reading /dev/hidrawN", or
-  confirm the firmware prints `sofle layer=N` (hid_listen works too).
-- **Right half of a split OLED/popup stale**: enable the split sync defines
-  in config.h as in the docs — layer state reaches the slave over TRRS that
-  way too.
-- **Edits to the plugin don't seem to apply**: QML documents are cached per
-  URL; `omarchy restart shell` flushes them.
+Support
+If you need help adapting the udev rule or making the service start on boot, paste
+`lsusb` output here and I will give you concrete udev and systemd lines for your
+keyboard.

@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""sofle-layerd - publish the Sofle's active QMK layer for the Omarchy bar.
+"""sofle-layerd - publish the keyboard's active QMK layer for the Raspberry Pi.
 
-The keyboard's firmware (keymaps/radbug, CONSOLE_ENABLE) prints
-"sofle layer=N" on its QMK debug console (HID usage page 0xFF31, usage 0x74)
-every time the active layer changes. This daemon reads that console and
-mirrors the newest value into $XDG_RUNTIME_DIR/sofle-layer, which the
-alvarosaavedra.sofle-layer bar widget watches.
+This daemon reads a QMK debug console exposed as a hidraw device and mirrors
+its newest "layer" value into a state file (default: $XDG_RUNTIME_DIR/sofle-layer).
 
-Re-scans /sys/class/hidraw every couple of seconds, so a keyboard that is
-unplugged, replugged, or not yet flashed with console support is picked up
-whenever it appears. Base layer (0) is assumed until the keyboard speaks;
-layer keys are momentary, so holding one re-publishes the state anyway.
+It's been adapted for Raspberry Pi use. You can point it directly at a
+/dev/hidrawN device with --device, or let it scan for a device with the
+keyboard's VID:PID using --usb. Use --pattern to change the line regex if
+your firmware prints a different string. Use --debug for more verbose logs.
 """
 
 import argparse
@@ -21,30 +18,52 @@ import select
 import sys
 import time
 
-LINE_RE = re.compile(rb"sofle layer=(\d+)")
+DEFAULT_USB = "fc32:0287"
 SCAN_INTERVAL = 2.0
 
+
+def compile_line_re(pattern):
+    # Pattern is provided as a regular string that will be matched against
+    # raw bytes read from the hidraw device; compile to a bytes-regex.
+    try:
+        if isinstance(pattern, bytes):
+            return re.compile(pattern)
+        return re.compile(pattern.encode())
+    except re.error:
+        raise
+
+
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--usb",
-                    default="fc32:0287",
-                    help="USB VID:PID of the keyboard (default: %(default)s, JosefAdamcik Sofle)")
+parser.add_argument("--usb", default=DEFAULT_USB, help="USB VID:PID of the keyboard (default: %(default)s)")
+parser.add_argument("--device", help="Use a specific /dev/hidrawN device instead of scanning by VID:PID")
 parser.add_argument("--state-file",
                     default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()),
                                          "sofle-layer"),
                     help="where to publish the active layer number (default: %(default)s)")
+parser.add_argument("--pattern", default=r"sofle layer=(\d+)",
+                    help="regular expression (as text) to capture the layer number from console lines, group 1 should be the number (default: '%(default)s')")
+parser.add_argument("--debug", action="store_true", help="print debug information to stderr")
 args = parser.parse_args()
 
-# HID_ID as it appears in the uevent, e.g. "0003:0000FC32:00000287"
-HID_ID = "0000%s:0000%s" % tuple(x.upper() for x in args.usb.split(":"))
+LINE_RE = compile_line_re(args.pattern)
+HID_ID = None
 STATE_PATH = args.state_file
+
+if args.usb:
+    try:
+        vid, pid = args.usb.split(":")
+        HID_ID = "0000%s:0000%s" % tuple(x.upper() for x in (vid, pid))
+    except Exception:
+        HID_ID = None
+
+
+def log(msg):
+    print(f"sofle-layerd: {msg}", file=sys.stderr)
 
 
 def is_console_device(sysdir):
-    """True if the hidraw's report descriptor declares the QMK debug
-    console (usage page 0xFF31, usage 0x74). These same usages are used by
-    every uprintf-based QMK board, not just the Sofle, and the
-    usage_page/usage sysfs files don't exist on every kernel, so parse
-    the descriptor bytes."""
+    """Return True if the hidraw's report descriptor declares the QMK debug
+    console (usage page 0xFF31, usage 0x74)."""
     try:
         with open(os.path.join(sysdir, "report_descriptor"), "rb") as f:
             desc = f.read()
@@ -66,32 +85,52 @@ def is_console_device(sysdir):
 
 
 def find_console_device():
+    # If a device path was provided, prefer that.
+    if args.device:
+        if os.path.exists(args.device):
+            # Try to ensure the device has the console descriptor; if not,
+            # return it anyway so the user can try.
+            devbase = os.path.basename(args.device)
+            sysdir = os.path.join("/sys/class/hidraw", devbase, "device")
+            if os.path.exists(sysdir) and is_console_device(sysdir):
+                return args.device
+            # If the descriptor check failed but the device exists, return it
+            # (some kernels/permissions hide report_descriptor).
+            return args.device
+        return None
+
+    # No explicit device — scan hidraws and match VID:PID + descriptor.
     for link in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         try:
             with open(os.path.join(link, "device", "uevent")) as f:
                 uevent = f.read()
         except OSError:
             continue
-        if HID_ID in uevent and is_console_device(os.path.join(link, "device")):
+        if HID_ID and HID_ID in uevent and is_console_device(os.path.join(link, "device")):
             return "/dev/" + os.path.basename(link)
     return None
 
 
 def write_state(value):
     tmp = STATE_PATH + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(str(value))
-    os.replace(tmp, STATE_PATH)
+    try:
+        with open(tmp, "w") as f:
+            f.write(str(value))
+        os.replace(tmp, STATE_PATH)
+    except OSError as e:
+        log(f"failed to write state file {tmp}: {e}")
 
 
 def drain(buffer, current):
-    """Consume complete 'sofle layer=N' lines; returns (buffer, newest)."""
+    """Consume complete lines matching the pattern; returns (buffer, newest)."""
     while True:
         m = LINE_RE.search(buffer)
         if not m:
-            # Keep a tail: a line can straddle two HID reports.
-            return buffer[-24:], current
-        current = int(m.group(1))
+            return buffer[-64:], current
+        try:
+            current = int(m.group(1))
+        except Exception:
+            current = current
         buffer = buffer[m.end():]
 
 
@@ -99,16 +138,26 @@ def follow(device):
     """Read the console until the device goes away. Returns last layer."""
     buffer = b""
     current = None
-    fd = os.open(device, os.O_RDONLY)
     try:
+        fd = os.open(device, os.O_RDONLY)
+    except OSError as e:
+        log(f"cannot open {device}: {e}")
+        return None
+    try:
+        if args.debug:
+            log(f"reading {device}")
         while True:
-            ready, _, _ = select.select([fd], [], [], SCAN_INTERVAL)
+            try:
+                ready, _, _ = select.select([fd], [], [], SCAN_INTERVAL)
+            except ValueError:
+                # fd not valid
+                return current
             if not ready:
                 if not os.path.exists(device):
                     return current
                 continue
             try:
-                chunk = os.read(fd, 32)
+                chunk = os.read(fd, 64)
             except OSError:
                 return current
             if not chunk:
@@ -117,23 +166,28 @@ def follow(device):
             if current is not None:
                 write_state(current)
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except Exception:
+            pass
 
 
 def main():
+    # Publish base layer until we hear otherwise.
     write_state(0)
-    print(f"sofle-layerd: publishing to {STATE_PATH}", file=sys.stderr)
+    log(f"publishing to {STATE_PATH}")
     while True:
         device = find_console_device()
         if not device:
+            if args.debug:
+                log("no console device found, rescanning")
             time.sleep(SCAN_INTERVAL)
             continue
-        print(f"sofle-layerd: reading {device}", file=sys.stderr)
         try:
             follow(device)
         except OSError as e:
-            print(f"sofle-layerd: {device}: {e}", file=sys.stderr)
-        print("sofle-layerd: device lost, rescanning", file=sys.stderr)
+            log(f"{device}: {e}")
+        log("device lost, rescanning")
         time.sleep(SCAN_INTERVAL)
 
 
